@@ -1,64 +1,102 @@
 package com.hy300.scrcpy.stream;
 
 import android.media.MediaCodec;
+import android.media.MediaCodecInfo;
+import android.media.MediaCodecList;
 import android.media.MediaFormat;
-import android.os.Build;
 import android.view.Surface;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
 
-/** H.264 MediaCodec -> Surface tuned for Allwinner H713 (HY300) hardware OMX decoder. */
+/**
+ * H.264 MediaCodec -> Surface tuned for Allwinner H713 (HY300 Android 11).
+ * Waits for the first SPS/PPS config packet to attach csd-0 to MediaFormat before configuring
+ * the hardware decoder, then renders every decoded frame immediately with zero pacing sleep.
+ */
 final class VideoDecoder {
     interface SizeListener {
         void onSize(int w, int h);
-        void onFirstFrame();
+        default void onFirstFrame() {}
     }
 
     private final Surface surface;
-    private final int width, height;
-    private final SizeListener listener;
+    private int width, height;
+    private final SizeListener sizeListener;
     private MediaCodec codec;
     private Thread outThread;
     private volatile boolean running;
-    private volatile boolean firstFrameRendered;
-    private byte[] pendingConfig;
+    private volatile boolean firstFrameNotified;
 
     VideoDecoder(Surface s, int w, int h, SizeListener l) {
         surface = s;
         width = w;
         height = h;
-        listener = l;
+        sizeListener = l;
     }
 
-    void start() throws IOException {
+    void start() {
+        // Defer MediaCodec.configure() until the first SPS/PPS config packet arrives
+        // so csd-0 is attached cleanly for Allwinner OMX hardware decoders.
+    }
+
+    private synchronized void initCodec(byte[] csd0, int csdLen) throws IOException {
+        stop();
         MediaFormat f = MediaFormat.createVideoFormat("video/avc", width, height);
-        // Safe on Allwinner H713 OMX decoder: avoid strict low-latency keys that break older OMX HALs
-        if (Build.VERSION.SDK_INT >= 30) {
-            try { f.setInteger(MediaFormat.KEY_LOW_LATENCY, 1); } catch (Throwable ignored) { }
+        if (csd0 != null && csdLen > 0) {
+            ByteBuffer csdBuf = ByteBuffer.allocate(csdLen);
+            csdBuf.put(csd0, 0, csdLen);
+            csdBuf.flip();
+            f.setByteBuffer("csd-0", csdBuf);
         }
-        codec = MediaCodec.createDecoderByType("video/avc");
+        f.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 1 << 20);
+
+        String hwName = findHardwareAvcDecoder();
+        if (hwName != null) {
+            try {
+                codec = MediaCodec.createByCodecName(hwName);
+            } catch (Exception e) {
+                codec = MediaCodec.createDecoderByType("video/avc");
+            }
+        } else {
+            codec = MediaCodec.createDecoderByType("video/avc");
+        }
+
         codec.configure(f, surface, null, 0);
-        codec.setVideoScalingMode(MediaCodec.VIDEO_SCALING_MODE_SCALE_TO_FIT);
         codec.start();
         running = true;
-        firstFrameRendered = false;
         outThread = new Thread(this::drain, "video-out");
         outThread.start();
     }
 
+    private static String findHardwareAvcDecoder() {
+        try {
+            MediaCodecList list = new MediaCodecList(MediaCodecList.REGULAR_CODECS);
+            for (MediaCodecInfo info : list.getCodecInfos()) {
+                if (info.isEncoder()) continue;
+                String name = info.getName().toLowerCase();
+                if (name.startsWith("omx.google.") || name.startsWith("c2.android.")) continue;
+                for (String type : info.getSupportedTypes()) {
+                    if ("video/avc".equalsIgnoreCase(type)) return info.getName();
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
     private void drain() {
         MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
-        MediaCodec c = codec;
         while (running) {
+            MediaCodec c = codec;
+            if (c == null) break;
             try {
-                int i = c.dequeueOutputBuffer(info, 10_000);
+                int i = c.dequeueOutputBuffer(info, 5000);
                 if (i >= 0) {
-                    boolean render = info.size > 0;
-                    c.releaseOutputBuffer(i, render);
-                    if (render && !firstFrameRendered) {
-                        firstFrameRendered = true;
-                        listener.onFirstFrame();
+                    c.releaseOutputBuffer(i, true);
+                    if (!firstFrameNotified) {
+                        firstFrameNotified = true;
+                        sizeListener.onFirstFrame();
                     }
                 } else if (i == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                     MediaFormat of = c.getOutputFormat();
@@ -69,7 +107,9 @@ final class VideoDecoder {
                         w = of.getInteger("crop-right") - of.getInteger("crop-left") + 1;
                         h = of.getInteger("crop-bottom") - of.getInteger("crop-top") + 1;
                     }
-                    listener.onSize(w, h);
+                    width = w;
+                    height = h;
+                    sizeListener.onSize(w, h);
                 }
             } catch (IllegalStateException e) {
                 break;
@@ -78,59 +118,48 @@ final class VideoDecoder {
     }
 
     synchronized void queue(byte[] data, int size, long ptsUs, int flags) throws IOException {
-        if (!running || codec == null) return;
+        boolean isConfig = (flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0;
+        if (isConfig) {
+            // Re-configure decoder cleanly whenever new SPS/PPS arrives (start or rotation)
+            initCodec(data, size);
+            return;
+        }
+        if (codec == null) {
+            // Fallback if stream started without a separate config packet
+            initCodec(null, 0);
+        }
         try {
-            // Save SPS/PPS config packet and also prepend it to the next frame so Allwinner OMX never misses it
-            if ((flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) {
-                pendingConfig = new byte[size];
-                System.arraycopy(data, 0, pendingConfig, 0, size);
-                queueRaw(data, 0, size, 0, MediaCodec.BUFFER_FLAG_CODEC_CONFIG);
-                return;
+            int idx;
+            while ((idx = codec.dequeueInputBuffer(10_000)) < 0) {
+                if (!running) return;
             }
-            if (pendingConfig != null) {
-                byte[] combined = new byte[pendingConfig.length + size];
-                System.arraycopy(pendingConfig, 0, combined, 0, pendingConfig.length);
-                System.arraycopy(data, 0, combined, pendingConfig.length, size);
-                pendingConfig = null;
-                queueRaw(combined, 0, combined.length, ptsUs, flags);
-            } else {
-                queueRaw(data, 0, size, ptsUs, flags);
+            ByteBuffer b = codec.getInputBuffer(idx);
+            if (b != null) {
+                b.clear();
+                b.put(data, 0, size);
+                codec.queueInputBuffer(idx, 0, size, ptsUs, flags);
             }
         } catch (IllegalStateException e) {
             throw new IOException("decoder error: " + e.getMessage(), e);
         }
     }
 
-    private void queueRaw(byte[] data, int off, int size, long ptsUs, int flags) {
-        int idx;
-        while ((idx = codec.dequeueInputBuffer(10_000)) < 0) {
-            if (!running) return;
-        }
-        ByteBuffer b = codec.getInputBuffer(idx);
-        if (b == null) return;
-        b.clear();
-        b.put(data, off, size);
-        codec.queueInputBuffer(idx, 0, size, ptsUs, flags);
-    }
-
-    void restart() throws IOException {
-        stop();
-        start();
+    void restart() {
+        // Handled automatically when the next BUFFER_FLAG_CODEC_CONFIG packet arrives
     }
 
     void stop() {
         running = false;
-        synchronized (this) {
-            try {
-                if (outThread != null) outThread.join(400);
-            } catch (InterruptedException ignored) {
-            }
-            outThread = null;
-            if (codec != null) {
-                try { codec.stop(); } catch (Throwable ignored) { }
-                try { codec.release(); } catch (Throwable ignored) { }
-                codec = null;
-            }
+        Thread t = outThread;
+        outThread = null;
+        if (t != null) {
+            try { t.join(300); } catch (InterruptedException ignored) { }
+        }
+        MediaCodec c = codec;
+        codec = null;
+        if (c != null) {
+            try { c.stop(); } catch (Throwable ignored) { }
+            try { c.release(); } catch (Throwable ignored) { }
         }
     }
 }
