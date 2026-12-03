@@ -32,6 +32,8 @@ public final class ScrcpySession {
         void onEnded(String reason);
     }
 
+    private static final long SOCKET_TIMEOUT_MS = 4000;
+
     private final AdbLink link;
     private final StreamConfig cfg;
     private final Surface surface;
@@ -133,10 +135,8 @@ public final class ScrcpySession {
         } catch (Exception e) {
             if (!stopped) {
                 reason = "Stream ended: " + (e.getMessage() == null ? e.toString() : e.getMessage());
-                String log;
-                synchronized (serverLog) { log = serverLog.toString().trim(); }
-                if (!log.isEmpty()) {
-                    reason += "\nServer: " + (log.length() > 300 ? log.substring(log.length() - 300) : log);
+                if (!reason.contains("Server output:")) {
+                    reason += "\nServer output:\n" + serverLogTail();
                 }
             }
         } finally {
@@ -210,24 +210,57 @@ public final class ScrcpySession {
         t.start();
     }
 
+    private String serverLogTail() {
+        String log;
+        synchronized (serverLog) { log = serverLog.toString().trim(); }
+        if (log.isEmpty()) return "(no output from scrcpy-server)";
+        return log.length() > 400 ? log.substring(log.length() - 400) : log;
+    }
+
+    /**
+     * Connects to the server's abstract socket. Gives up after SOCKET_TIMEOUT_MS in total and
+     * fails immediately (with the server's own output) if the server process has already exited.
+     */
     private AdbStreamIo openSocket(String name, boolean first) throws IOException {
+        final long deadline = System.currentTimeMillis() + SOCKET_TIMEOUT_MS;
         IOException last = null;
-        int tries = first ? 150 : 60;
-        for (int i = 0; i < tries && !stopped; i++) {
+        while (!stopped) {
+            if (serverEnded) {
+                throw new IOException("scrcpy-server exited early.\nServer output:\n" + serverLogTail());
+            }
+            if (System.currentTimeMillis() > deadline) {
+                throw new IOException("Timed out waiting for scrcpy-server"
+                        + (last != null ? " (" + last.getMessage() + ")" : "")
+                        + ".\nServer output:\n" + serverLogTail());
+            }
             AdbStreamIo io = null;
+            Thread watchdog = null;
             try {
                 io = link.open("localabstract:" + name);
-                if (first && io.in().read() < 0) throw new EOFException("server closed the socket");
+                if (first) {
+                    // the dummy-byte read has no timeout of its own: close the stream at the deadline
+                    final AdbStreamIo f = io;
+                    watchdog = new Thread(() -> {
+                        try {
+                            Thread.sleep(Math.max(1, deadline - System.currentTimeMillis()));
+                            closeQuiet(f);
+                        } catch (InterruptedException ignored) { }
+                    }, "socket-watchdog");
+                    watchdog.setDaemon(true);
+                    watchdog.start();
+                    int b = io.in().read();
+                    watchdog.interrupt();
+                    if (b < 0) throw new EOFException("server closed the socket");
+                }
                 return io;
             } catch (IOException e) {
                 last = e;
+                if (watchdog != null) watchdog.interrupt();
                 closeQuiet(io);
-                if (serverEnded && i > 5) break;
-                try { Thread.sleep(100); } catch (InterruptedException ie) { throw new IOException("interrupted"); }
+                try { Thread.sleep(150); } catch (InterruptedException ie) { throw new IOException("interrupted"); }
             }
         }
-        throw new IOException("Cannot reach scrcpy-server (version/protocol mismatch?)"
-                + (last != null ? ": " + last.getMessage() : ""));
+        throw new IOException("stopped");
     }
 
     private byte[] readAsset() throws IOException {
