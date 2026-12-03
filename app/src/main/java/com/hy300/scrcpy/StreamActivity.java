@@ -26,6 +26,7 @@ public class StreamActivity extends Activity implements SurfaceHolder.Callback, 
     private ScrcpySession session;
     private long lastBack;
     private boolean gotVideo;
+    private boolean ended;
 
     @Override
     protected void onCreate(Bundle b) {
@@ -75,6 +76,7 @@ public class StreamActivity extends Activity implements SurfaceHolder.Callback, 
     }
 
     private void handleBack() {
+        if (ended) { finish(); return; }
         long now = SystemClock.elapsedRealtime();
         if (now - lastBack <= 1500) {
             overlay.setVisibility(View.VISIBLE);
@@ -152,9 +154,20 @@ public class StreamActivity extends Activity implements SurfaceHolder.Callback, 
     @Override
     public void onEnded(final String reason) {
         runOnUiThread(() -> {
-            if (!reason.equals("Disconnected")) Toast.makeText(this, reason, Toast.LENGTH_LONG).show();
-            else Toast.makeText(this, "Disconnected", Toast.LENGTH_SHORT).show();
-            if (!isFinishing()) finish();
+            if (isFinishing()) return;
+            if (reason.equals("Disconnected")) {
+                Toast.makeText(this, "Disconnected", Toast.LENGTH_SHORT).show();
+                finish();
+                return;
+            }
+            // error: keep it on screen (phone resolution is already reset); Back or 15 s closes it
+            ended = true;
+            sv.setVisibility(View.INVISIBLE);
+            overlay.setVisibility(View.VISIBLE);
+            overlay.setPadding(48, 48, 48, 48);
+            overlay.setTextSize(18);
+            overlay.setText(reason + "\n\n(phone resolution reset - press Back to return)");
+            root.postDelayed(() -> { if (!isFinishing()) finish(); }, 15000);
         });
     }
 }
