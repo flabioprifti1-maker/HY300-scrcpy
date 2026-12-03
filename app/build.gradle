@@ -30,6 +30,6 @@ android {
 dependencies {
     implementation 'androidx.annotation:annotation:1.7.1'
     // Wireless ADB pairing + TLS connect (no hand-written SPAKE2/TLS)
-    implementation 'com.github.MuntashirAkon:libadb-android:2.1.0'
+    implementation 'com.github.MuntashirAkon:libadb-android:1.0.1'
     implementation 'org.conscrypt:conscrypt-android:2.5.2'
 }

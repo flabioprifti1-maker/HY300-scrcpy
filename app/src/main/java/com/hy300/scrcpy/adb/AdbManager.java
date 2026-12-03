@@ -13,6 +13,7 @@ public class AdbManager extends AbsAdbConnectionManager {
 
     public AdbManager(AdbKeys keys) {
         this.keys = keys;
+        setApi(34); // remote phone runs Android 11+ adbd -> use TLS
     }
 
     @NonNull
