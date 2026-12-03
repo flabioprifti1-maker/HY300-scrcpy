@@ -1,0 +1,96 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/navy"
+    android:fillViewport="true">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:padding="32dp">
+
+        <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:text="HY300 scrcpy" android:textColor="@color/cyan" android:textSize="32sp"
+            android:textStyle="bold" />
+        <TextView android:id="@+id/tvStatus" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:text="Not connected"
+            android:textColor="#FFFFFF" android:textSize="20sp" android:layout_marginBottom="12dp" />
+
+        <TextView style="@style/Lbl" android:text="PHONE IP ADDRESS (auto-filled by mDNS discovery)" />
+        <EditText android:id="@+id/etIp" style="@style/Ctl"
+            android:hint="192.168.1.50" android:inputType="text" android:digits="0123456789."
+            android:singleLine="true" android:imeOptions="actionNext"
+            android:nextFocusUp="@id/btnDisconnect" android:nextFocusDown="@id/etPairPort" />
+
+        <TextView style="@style/Lbl" android:text="PAIRING PORT (Wireless debugging > Pair device with pairing code)" />
+        <EditText android:id="@+id/etPairPort" style="@style/Ctl"
+            android:hint="37123" android:inputType="number" android:singleLine="true"
+            android:imeOptions="actionNext"
+            android:nextFocusUp="@id/etIp" android:nextFocusDown="@id/etPairCode" />
+
+        <TextView style="@style/Lbl" android:text="6-DIGIT PAIRING CODE" />
+        <EditText android:id="@+id/etPairCode" style="@style/Ctl"
+            android:hint="123456" android:inputType="number" android:maxLength="6"
+            android:singleLine="true" android:imeOptions="actionDone"
+            android:nextFocusUp="@id/etPairPort" android:nextFocusDown="@id/btnPair" />
+
+        <Button android:id="@+id/btnPair" style="@style/Btn" android:text="1. Pair (adb pair)"
+            android:nextFocusUp="@id/etPairCode" android:nextFocusDown="@id/etConnPort" />
+
+        <TextView style="@style/Lbl" android:text="CONNECTION PORT (shown on the main Wireless debugging screen)" />
+        <EditText android:id="@+id/etConnPort" style="@style/Ctl"
+            android:hint="40567" android:inputType="number" android:singleLine="true"
+            android:imeOptions="actionDone"
+            android:nextFocusUp="@id/btnPair" android:nextFocusDown="@id/btnConnect" />
+
+        <Button android:id="@+id/btnConnect" style="@style/Btn" android:text="2. Connect (Wi-Fi)"
+            android:nextFocusUp="@id/etConnPort" android:nextFocusDown="@id/btnUsb" />
+
+        <TextView android:id="@+id/tvUsb" style="@style/Lbl" android:text="USB: no device detected" />
+        <Button android:id="@+id/btnUsb" style="@style/Btn" android:text="Connect USB OTG device"
+            android:nextFocusUp="@id/btnConnect" android:nextFocusDown="@id/swMatch" />
+
+        <TextView style="@style/Lbl" android:text="STREAM SETTINGS" android:layout_marginTop="20dp" />
+        <Switch android:id="@+id/swMatch" style="@style/Ctl"
+            android:text="Match Projector 16:9 (720x1280 Fullscreen)" android:checked="true"
+            android:nextFocusUp="@id/btnUsb" android:nextFocusDown="@id/swAudio" />
+        <Switch android:id="@+id/swAudio" style="@style/Ctl"
+            android:text="Audio forwarding (raw PCM, adds a little latency)" android:checked="false"
+            android:nextFocusUp="@id/swMatch" android:nextFocusDown="@id/etMaxSize" />
+
+        <TextView style="@style/Lbl" android:text="MAX SIZE (longest side, px)" />
+        <EditText android:id="@+id/etMaxSize" style="@style/Ctl"
+            android:text="1280" android:inputType="number" android:singleLine="true"
+            android:imeOptions="actionDone"
+            android:nextFocusUp="@id/swAudio" android:nextFocusDown="@id/spBitrate" />
+
+        <TextView style="@style/Lbl" android:text="BITRATE" />
+        <Spinner android:id="@+id/spBitrate" style="@style/Ctl" android:spinnerMode="dialog"
+            android:nextFocusUp="@id/etMaxSize" android:nextFocusDown="@id/spFps" />
+
+        <TextView style="@style/Lbl" android:text="MAX FPS" />
+        <Spinner android:id="@+id/spFps" style="@style/Ctl" android:spinnerMode="dialog"
+            android:nextFocusUp="@id/spBitrate" android:nextFocusDown="@id/swScreenOff" />
+
+        <TextView style="@style/Lbl" android:text="VIDEO CODEC: h264 (video_codec=h264)" />
+
+        <Switch android:id="@+id/swScreenOff" style="@style/Ctl"
+            android:text="Turn phone screen off while mirroring" android:checked="true"
+            android:nextFocusUp="@id/spFps" android:nextFocusDown="@id/btnStart" />
+
+        <Button android:id="@+id/btnStart" style="@style/Btn" android:text="START MIRRORING"
+            android:layout_marginTop="16dp"
+            android:nextFocusUp="@id/swScreenOff" android:nextFocusDown="@id/btnReset" />
+        <Button android:id="@+id/btnReset" style="@style/Btn"
+            android:text="Reset Phone Resolution (wm size reset)"
+            android:nextFocusUp="@id/btnStart" android:nextFocusDown="@id/btnDisconnect" />
+        <Button android:id="@+id/btnDisconnect" style="@style/Btn" android:text="Disconnect ADB"
+            android:nextFocusUp="@id/btnReset" android:nextFocusDown="@id/etIp" />
+
+        <TextView android:id="@+id/tvLog" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:layout_marginTop="16dp"
+            android:textColor="#8FA3C7" android:textSize="15sp" android:text="Log:" />
+    </LinearLayout>
+</ScrollView>

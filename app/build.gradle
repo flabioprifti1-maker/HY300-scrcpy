@@ -1,0 +1,35 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.hy300.scrcpy'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId "com.hy300.scrcpy"
+        minSdk 26
+        targetSdk 34
+        versionCode 1
+        versionName "1.0"
+        // 32-bit projector (armeabi-v7a) + modern phones (arm64-v8a)
+        ndk { abiFilters 'armeabi-v7a', 'arm64-v8a' }
+    }
+
+    buildTypes {
+        release { minifyEnabled false }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    lint { abortOnError false }
+}
+
+dependencies {
+    implementation 'androidx.annotation:annotation:1.7.1'
+    // Wireless ADB pairing + TLS connect (no hand-written SPAKE2/TLS)
+    implementation 'com.github.MuntashirAkon:libadb-android:2.1.0'
+    implementation 'org.conscrypt:conscrypt-android:2.5.2'
+}
