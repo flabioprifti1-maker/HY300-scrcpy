@@ -23,9 +23,9 @@ jobs:
         run: |
           F=app/src/main/assets/scrcpy-server
           if [ ! -s "$F" ]; then
-            echo "Asset missing - trying to download scrcpy-server-v5.0.1 from GitHub releases"
-            curl -fL -o "$F" "https://github.com/Genymobile/scrcpy/releases/download/v5.0.1/scrcpy-server-v5.0.1" || {
-              echo "::error::Put your scrcpy-server-v5.0.1 file at app/src/main/assets/scrcpy-server and push again"
+            echo "Asset missing - trying to download scrcpy-server v3.1 from GitHub releases"
+            curl -fL -o "$F" "https://github.com/Genymobile/scrcpy/releases/download/v3.1/scrcpy-server-v3.1" || {
+              echo "::error::Put the official scrcpy-server-v3.1 file at app/src/main/assets/scrcpy-server and push again"
               exit 1
             }
           fi
