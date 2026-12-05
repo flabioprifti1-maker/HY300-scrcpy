@@ -4,29 +4,54 @@ import android.media.MediaCodec;
 import android.media.MediaCodecInfo;
 import android.media.MediaCodecList;
 import android.media.MediaFormat;
+import android.os.Build;
 import android.view.Surface;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.util.ArrayList;
 
 /**
- * H.264 MediaCodec -> Surface tuned for Allwinner H713 (HY300 Android 11).
- * Waits for the first SPS/PPS config packet to attach csd-0 to MediaFormat before configuring
- * the hardware decoder, then renders every decoded frame immediately with zero pacing sleep.
+ * H.264 MediaCodec -> Surface tuned for Allwinner H713 (HY300, Android 11).
+ *
+ * - SPS and PPS are split out of the config packet and attached as csd-0 / csd-1 before configure().
+ * - The SPS is parsed so the real picture size is known on every config packet (rotation included).
+ * - Landscape (width >= height) uses the Allwinner hardware decoder; portrait (height > width) is
+ *   routed to Android's software AVC decoder because the H713 OMX decoder rejects portrait sizes.
+ * - If the hardware decoder outputs no frame after 40 packets, it falls back to software and replays
+ *   the packets received since the last key frame so the picture appears immediately.
+ * - Every decoded frame is released with render=true at once: no pacing, no jitter buffer.
  */
 final class VideoDecoder {
     interface SizeListener {
         void onSize(int w, int h);
         default void onFirstFrame() {}
+        default void onInfo(String s) {}
+    }
+
+    private static final int HW_NO_FRAME_PACKETS = 40;
+
+    private static final class Pkt {
+        final byte[] data;
+        final long pts;
+        final int flags;
+        Pkt(byte[] d, long p, int f) { data = d; pts = p; flags = f; }
     }
 
     private final Surface surface;
     private int width, height;
     private final SizeListener sizeListener;
-    private MediaCodec codec;
+    private volatile MediaCodec codec;
     private Thread outThread;
     private volatile boolean running;
     private volatile boolean firstFrameNotified;
+    private volatile int framesOut;
+
+    private boolean usingHw;
+    private boolean hwBroken;
+    private byte[][] lastCsd;
+    private int queuedSinceInit;
+    private final ArrayList<Pkt> gop = new ArrayList<>();
 
     VideoDecoder(Surface s, int w, int h, SizeListener l) {
         surface = s;
@@ -35,54 +60,111 @@ final class VideoDecoder {
         sizeListener = l;
     }
 
+    /** Codec creation is deferred until the first SPS/PPS config packet. */
     void start() {
-        // Defer MediaCodec.configure() until the first SPS/PPS config packet arrives
-        // so csd-0 is attached cleanly for Allwinner OMX hardware decoders.
     }
 
-    private synchronized void initCodec(byte[] csd0, int csdLen) throws IOException {
+    /** A config packet always (re)creates the codec: stream start, rotation, size change. */
+    private synchronized void onConfig(byte[] data, int size) throws IOException {
+        byte[] copy = new byte[size];
+        System.arraycopy(data, 0, copy, 0, size);
+        byte[][] csd = H264.splitConfig(copy, size);
+        if (csd[0] == null) {
+            // not splittable: hand the whole packet over as csd-0
+            csd = new byte[][]{copy, null};
+        } else {
+            int[] wh = H264.parseSize(csd[0]);
+            if (wh != null) {
+                width = wh[0];
+                height = wh[1];
+                sizeListener.onSize(width, height);
+            }
+        }
+        lastCsd = csd;
+        gop.clear();
+        boolean wantHw = !hwBroken && width >= height;
+        initCodec(csd, wantHw);
+    }
+
+    private synchronized void initCodec(byte[][] csd, boolean wantHw) throws IOException {
         stop();
+        framesOut = 0;
+        queuedSinceInit = 0;
+        IOException failure = null;
+        if (wantHw) {
+            try {
+                openCodec(csd, true);
+                return;
+            } catch (Exception e) {
+                hwBroken = true;
+                releaseCodec();
+                sizeListener.onInfo("Hardware decoder failed (" + e.getMessage() + ") - using software");
+            }
+        }
+        try {
+            openCodec(csd, false);
+        } catch (Exception e) {
+            failure = new IOException("decoder init failed: " + e.getMessage(), e);
+        }
+        if (failure != null) throw failure;
+    }
+
+    private void openCodec(byte[][] csd, boolean hw) throws IOException {
+        String name = hw ? findAvcDecoder(true) : findAvcDecoder(false);
         MediaFormat f = MediaFormat.createVideoFormat("video/avc", width, height);
-        if (csd0 != null && csdLen > 0) {
-            ByteBuffer csdBuf = ByteBuffer.allocate(csdLen);
-            csdBuf.put(csd0, 0, csdLen);
-            csdBuf.flip();
-            f.setByteBuffer("csd-0", csdBuf);
+        if (csd != null) {
+            if (csd[0] != null) f.setByteBuffer("csd-0", ByteBuffer.wrap(csd[0]));
+            if (csd[1] != null) f.setByteBuffer("csd-1", ByteBuffer.wrap(csd[1]));
         }
         f.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 1 << 20);
-
-        String hwName = findHardwareAvcDecoder();
-        if (hwName != null) {
-            try {
-                codec = MediaCodec.createByCodecName(hwName);
-            } catch (Exception e) {
-                codec = MediaCodec.createDecoderByType("video/avc");
-            }
+        if (!hw && Build.VERSION.SDK_INT >= 30) f.setInteger(MediaFormat.KEY_LOW_LATENCY, 1);
+        MediaCodec c;
+        if (name != null) {
+            c = MediaCodec.createByCodecName(name);
         } else {
-            codec = MediaCodec.createDecoderByType("video/avc");
+            c = MediaCodec.createDecoderByType("video/avc");
         }
-
-        codec.configure(f, surface, null, 0);
-        codec.start();
+        codec = c;
+        try {
+            c.configure(f, surface, null, 0);
+            c.start();
+        } catch (RuntimeException e) {
+            releaseCodec();
+            throw e;
+        }
+        usingHw = hw && name != null;
         running = true;
         outThread = new Thread(this::drain, "video-out");
         outThread.start();
+        sizeListener.onInfo((usingHw ? "HW decoder " : "SW decoder ") + (name != null ? name : "default")
+                + " " + width + "x" + height);
     }
 
-    private static String findHardwareAvcDecoder() {
+    /** hw=true: first non-Google AVC decoder (Allwinner OMX); hw=false: Google software decoder. */
+    private static String findAvcDecoder(boolean hw) {
         try {
             MediaCodecList list = new MediaCodecList(MediaCodecList.REGULAR_CODECS);
+            String google = null;
             for (MediaCodecInfo info : list.getCodecInfos()) {
                 if (info.isEncoder()) continue;
-                String name = info.getName().toLowerCase();
-                if (name.startsWith("omx.google.") || name.startsWith("c2.android.")) continue;
+                boolean avc = false;
                 for (String type : info.getSupportedTypes()) {
-                    if ("video/avc".equalsIgnoreCase(type)) return info.getName();
+                    if ("video/avc".equalsIgnoreCase(type)) { avc = true; break; }
+                }
+                if (!avc) continue;
+                String n = info.getName();
+                String ln = n.toLowerCase();
+                boolean isGoogle = ln.startsWith("omx.google.") || ln.startsWith("c2.android.");
+                if (hw && !isGoogle) return n;
+                if (!hw && isGoogle) {
+                    if (ln.startsWith("c2.android.avc.decoder")) return n;
+                    if (google == null) google = n;
                 }
             }
-        } catch (Throwable ignored) {
+            return hw ? null : google;
+        } catch (Throwable t) {
+            return null;
         }
-        return null;
     }
 
     private void drain() {
@@ -93,7 +175,8 @@ final class VideoDecoder {
             try {
                 int i = c.dequeueOutputBuffer(info, 5000);
                 if (i >= 0) {
-                    c.releaseOutputBuffer(i, true);
+                    c.releaseOutputBuffer(i, true); // render now: no timestamp, no sleep
+                    framesOut++;
                     if (!firstFrameNotified) {
                         firstFrameNotified = true;
                         sizeListener.onFirstFrame();
@@ -107,8 +190,6 @@ final class VideoDecoder {
                         w = of.getInteger("crop-right") - of.getInteger("crop-left") + 1;
                         h = of.getInteger("crop-bottom") - of.getInteger("crop-top") + 1;
                     }
-                    width = w;
-                    height = h;
                     sizeListener.onSize(w, h);
                 }
             } catch (IllegalStateException e) {
@@ -118,26 +199,51 @@ final class VideoDecoder {
     }
 
     synchronized void queue(byte[] data, int size, long ptsUs, int flags) throws IOException {
-        boolean isConfig = (flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0;
-        if (isConfig) {
-            // Re-configure decoder cleanly whenever new SPS/PPS arrives (start or rotation)
-            initCodec(data, size);
+        if ((flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) {
+            onConfig(data, size);
             return;
         }
         if (codec == null) {
-            // Fallback if stream started without a separate config packet
-            initCodec(null, 0);
+            // stream without a preceding config packet: start from what we know
+            initCodec(lastCsd, !hwBroken && width >= height);
+            if (codec == null) return;
         }
+        feed(data, size, ptsUs, flags);
+
+        if (usingHw && framesOut == 0) {
+            // remember packets since the last key frame so a software fallback can replay them
+            if ((flags & MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0) gop.clear();
+            byte[] copy = new byte[size];
+            System.arraycopy(data, 0, copy, 0, size);
+            gop.add(new Pkt(copy, ptsUs, flags));
+            if (++queuedSinceInit >= HW_NO_FRAME_PACKETS) fallbackToSoftware();
+        } else if (!gop.isEmpty()) {
+            gop.clear();
+        }
+    }
+
+    private void fallbackToSoftware() throws IOException {
+        sizeListener.onInfo("Hardware decoder produced no frames - switching to software decoder");
+        hwBroken = true;
+        ArrayList<Pkt> replay = new ArrayList<>(gop);
+        gop.clear();
+        initCodec(lastCsd, false);
+        for (Pkt p : replay) feed(p.data, p.data.length, p.pts, p.flags);
+    }
+
+    private void feed(byte[] data, int size, long ptsUs, int flags) throws IOException {
+        MediaCodec c = codec;
+        if (c == null) return;
         try {
             int idx;
-            while ((idx = codec.dequeueInputBuffer(10_000)) < 0) {
+            while ((idx = c.dequeueInputBuffer(10_000)) < 0) {
                 if (!running) return;
             }
-            ByteBuffer b = codec.getInputBuffer(idx);
+            ByteBuffer b = c.getInputBuffer(idx);
             if (b != null) {
                 b.clear();
                 b.put(data, 0, size);
-                codec.queueInputBuffer(idx, 0, size, ptsUs, flags);
+                c.queueInputBuffer(idx, 0, size, ptsUs, flags);
             }
         } catch (IllegalStateException e) {
             throw new IOException("decoder error: " + e.getMessage(), e);
@@ -145,7 +251,16 @@ final class VideoDecoder {
     }
 
     void restart() {
-        // Handled automatically when the next BUFFER_FLAG_CODEC_CONFIG packet arrives
+        // handled by the next BUFFER_FLAG_CODEC_CONFIG packet
+    }
+
+    private void releaseCodec() {
+        MediaCodec c = codec;
+        codec = null;
+        if (c != null) {
+            try { c.stop(); } catch (Throwable ignored) { }
+            try { c.release(); } catch (Throwable ignored) { }
+        }
     }
 
     void stop() {
@@ -155,11 +270,6 @@ final class VideoDecoder {
         if (t != null) {
             try { t.join(300); } catch (InterruptedException ignored) { }
         }
-        MediaCodec c = codec;
-        codec = null;
-        if (c != null) {
-            try { c.stop(); } catch (Throwable ignored) { }
-            try { c.release(); } catch (Throwable ignored) { }
-        }
+        releaseCodec();
     }
 }

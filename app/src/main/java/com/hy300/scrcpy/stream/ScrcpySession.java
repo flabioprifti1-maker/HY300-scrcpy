@@ -52,7 +52,7 @@ public final class ScrcpySession {
     private final StringBuilder serverLog = new StringBuilder();
     private AdbStreamIo serverIo, videoIo, audioIo, ctrlIo;
     private VideoDecoder decoder;
-    private AudioPlayer audio;
+    private volatile AudioPlayer audio;
 
     public ScrcpySession(AdbLink link, StreamConfig cfg, Surface surface, AssetManager assets, Listener ui) {
         this.link = link;
@@ -80,7 +80,7 @@ public final class ScrcpySession {
     private void run() {
         String reason = "Disconnected";
         try {
-            if (cfg.matchProjector) {
+            if (cfg.matchProjector && !cfg.virtualDisplay) {
                 ui.onStatus("Forcing phone to " + Config.PROJECTOR_SIZE + " ...");
                 try {
                     ui.onStatus("Phone: " + Adb.shell(link, "wm size").replace('\n', ' '));
@@ -108,33 +108,46 @@ public final class ScrcpySession {
                 throw new IOException("scrcpy-server exited immediately.\nServer output:\n" + serverLogTail());
             }
 
+            // The server accepts ALL its sockets (video, audio, control - in that order) before it
+            // sends any header, so connect every socket first and only then read the headers.
+            boolean needControl = cfg.screenOff || cfg.virtualDisplay;
             videoIo = openSocket(sock, true);
+            if (cfg.audio) audioIo = openSocket(sock, false);
+            if (needControl) ctrlIo = openSocket(sock, false);
+
             InputStream vin = videoIo.in();
             byte[] meta = new byte[64 + 12];
-            readFully(vin, meta, meta.length);
+            readHeader(videoIo, meta, meta.length, 8000);
             ByteBuffer mb = ByteBuffer.wrap(meta); // big-endian
             int w = mb.getInt(68), h = mb.getInt(72);
             ui.onStatus("Connected (" + w + "x" + h + "), starting decoder ...");
 
-            if (cfg.audio) {
-                audioIo = openSocket(sock, false);
-                byte[] codecId = new byte[4];
-                readFully(audioIo.in(), codecId, 4);
-                int id = ByteBuffer.wrap(codecId).getInt();
-                if (id > 1) {
-                    audio = new AudioPlayer();
-                    final AudioPlayer ap = audio;
-                    final InputStream ain = audioIo.in();
-                    Thread t = new Thread(() -> {
-                        try { ap.run(ain); } catch (IOException ignored) { }
-                    }, "audio");
-                    t.setDaemon(true);
-                    t.start();
-                }
+            // Audio is fully asynchronous: it can never delay or block the video.
+            if (audioIo != null) {
+                final AdbStreamIo aio = audioIo;
+                Thread at = new Thread(() -> {
+                    try {
+                        byte[] idb = new byte[4];
+                        readHeader(aio, idb, 4, 4000);
+                        int cid = ByteBuffer.wrap(idb).getInt();
+                        if (cid > 1) {
+                            AudioPlayer ap = new AudioPlayer();
+                            audio = ap;
+                            ap.run(aio.in());
+                        } else {
+                            ui.onStatus("Phone audio unavailable - continuing with video only");
+                            closeQuiet(aio);
+                        }
+                    } catch (IOException e) {
+                        if (!stopped) ui.onStatus("Audio skipped: " + e.getMessage());
+                        closeQuiet(aio);
+                    }
+                }, "audio");
+                at.setDaemon(true);
+                at.start();
             }
 
-            if (cfg.screenOff) {
-                ctrlIo = openSocket(sock, false);
+            if (ctrlIo != null) {
                 final InputStream cin = ctrlIo.in();
                 Thread drain = new Thread(() -> {
                     byte[] b = new byte[1024];
@@ -142,16 +155,19 @@ public final class ScrcpySession {
                 }, "ctrl-drain");
                 drain.setDaemon(true);
                 drain.start();
-                try {
-                    ctrlIo.out().write(new byte[]{10, 0}); // SET_DISPLAY_POWER(off)
-                    ctrlIo.out().flush();
-                } catch (IOException ignored) {
+                if (cfg.screenOff) {
+                    try {
+                        ctrlIo.out().write(new byte[]{10, 0}); // SET_DISPLAY_POWER(off)
+                        ctrlIo.out().flush();
+                    } catch (IOException ignored) {
+                    }
                 }
             }
 
             decoder = new VideoDecoder(surface, w, h, new VideoDecoder.SizeListener() {
                 @Override public void onSize(int nw, int nh) { ui.onVideoSize(nw, nh); }
                 @Override public void onFirstFrame() { ui.onFirstFrame(); }
+                @Override public void onInfo(String m) { ui.onStatus(m); }
             });
             decoder.start();
             ui.onVideoSize(w, h);
@@ -167,7 +183,8 @@ public final class ScrcpySession {
         } finally {
             stopped = true;
             if (decoder != null) decoder.stop();
-            if (audio != null) audio.stop();
+            AudioPlayer ap0 = audio;
+            if (ap0 != null) ap0.stop();
             closeQuiet(videoIo);
             closeQuiet(audioIo);
             closeQuiet(ctrlIo);
@@ -209,14 +226,14 @@ public final class ScrcpySession {
     }
 
     private void startServer(String scid) throws IOException {
-        boolean needControl = cfg.screenOff;
+        boolean needControl = cfg.screenOff || cfg.virtualDisplay;
         StringBuilder a = new StringBuilder();
         a.append("scid=").append(scid)
                 .append(" log_level=info")
                 .append(" video=true")
                 .append(" control=").append(needControl)
                 .append(" audio=").append(cfg.audio);
-        if (cfg.audio) a.append(" audio_codec=raw");
+        if (cfg.audio) a.append(" audio_codec=raw audio_dup=false");
         a.append(" video_codec=h264")
                 .append(" video_bit_rate=").append(cfg.bitrateMbps * 1_000_000)
                 .append(" max_size=").append(cfg.maxSize)
@@ -224,6 +241,11 @@ public final class ScrcpySession {
                 .append(" tunnel_forward=true send_dummy_byte=true send_device_meta=true")
                 .append(" send_codec_meta=true send_frame_meta=true cleanup=true stay_awake=true")
                 .append(" power_off_on_close=").append(cfg.screenOff);
+        if (cfg.virtualDisplay) {
+            a.append(" new_display=").append(Config.VIRTUAL_DISPLAY);
+            String pkg = cfg.startApp == null ? "" : cfg.startApp.trim();
+            if (!pkg.isEmpty() && pkg.matches("[A-Za-z0-9._]+")) a.append(" start_app=").append(pkg);
+        }
         String cmd = "CLASSPATH=" + Config.REMOTE_JAR + " app_process / com.genymobile.scrcpy.Server "
                 + Config.SERVER_VERSION + " " + a;
         serverIo = link.open("shell:" + cmd);
@@ -298,6 +320,37 @@ public final class ScrcpySession {
         } finally {
             exec.shutdownNow();
         }
+    }
+
+    /** readFully with a hard timeout (closes the stream on timeout so the reader thread ends). */
+    private void readHeader(final AdbStreamIo io, final byte[] buf, final int len, long timeoutMs)
+            throws IOException {
+        final IOException[] err = new IOException[1];
+        final boolean[] ok = new boolean[1];
+        Thread t = new Thread(() -> {
+            try {
+                readFully(io.in(), buf, len);
+                ok[0] = true;
+            } catch (IOException e) {
+                err[0] = e;
+            }
+        }, "header-read");
+        t.setDaemon(true);
+        t.start();
+        try {
+            t.join(timeoutMs);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IOException("interrupted");
+        }
+        if (t.isAlive()) {
+            closeQuiet(io);
+            if (serverEnded) {
+                throw new IOException("scrcpy-server exited.\nServer output:\n" + serverLogTail());
+            }
+            throw new IOException("Timed out waiting for stream header.\nServer output:\n" + serverLogTail());
+        }
+        if (!ok[0]) throw err[0] != null ? err[0] : new IOException("header read failed");
     }
 
     private byte[] readAsset() throws IOException {

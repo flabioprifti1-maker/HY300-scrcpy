@@ -35,8 +35,8 @@ public class MainActivity extends Activity {
     private static final int[] BITRATES = {2, 4, 6, 8};
     private static final int[] FPS = {60, 45, 30};
 
-    private EditText etIp, etPairPort, etPairCode, etConnPort, etMaxSize;
-    private Switch swMatch, swAudio, swScreenOff;
+    private EditText etIp, etPairPort, etPairCode, etConnPort, etMaxSize, etStartApp;
+    private Switch swMatch, swAudio, swScreenOff, swVirtual;
     private Spinner spBitrate, spFps;
     private TextView tvStatus, tvUsb, tvLog;
     private SharedPreferences prefs;
@@ -77,6 +77,8 @@ public class MainActivity extends Activity {
         etConnPort = findViewById(R.id.etConnPort);
         etMaxSize = findViewById(R.id.etMaxSize);
         swMatch = findViewById(R.id.swMatch);
+        swVirtual = findViewById(R.id.swVirtual);
+        etStartApp = findViewById(R.id.etStartApp);
         swAudio = findViewById(R.id.swAudio);
         swScreenOff = findViewById(R.id.swScreenOff);
         spBitrate = findViewById(R.id.spBitrate);
@@ -94,6 +96,8 @@ public class MainActivity extends Activity {
         etConnPort.setText(prefs.getString("connPort", ""));
         etMaxSize.setText(prefs.getString("maxSize", "1280"));
         swMatch.setChecked(prefs.getBoolean("match", true));
+        swVirtual.setChecked(prefs.getBoolean("virtual", false));
+        etStartApp.setText(prefs.getString("startApp", ""));
         swAudio.setChecked(prefs.getBoolean("audio", false));
         swScreenOff.setChecked(prefs.getBoolean("screenOff", true));
         spBitrate.setSelection(prefs.getInt("bitrateIdx", 0));
@@ -243,7 +247,10 @@ public class MainActivity extends Activity {
         }
         savePrefs();
         StreamConfig c = new StreamConfig();
-        c.matchProjector = swMatch.isChecked();
+        c.virtualDisplay = swVirtual.isChecked();
+        c.startApp = c.virtualDisplay ? etStartApp.getText().toString().trim() : "";
+        // virtual display mode never touches the phone's main-screen resolution
+        c.matchProjector = swMatch.isChecked() && !c.virtualDisplay;
         c.audio = swAudio.isChecked();
         c.screenOff = swScreenOff.isChecked();
         c.maxSize = Math.max(240, num(etMaxSize) > 0 ? num(etMaxSize) : 1280);
@@ -287,6 +294,8 @@ public class MainActivity extends Activity {
                 .putString("connPort", etConnPort.getText().toString().trim())
                 .putString("maxSize", etMaxSize.getText().toString().trim())
                 .putBoolean("match", swMatch.isChecked())
+                .putBoolean("virtual", swVirtual.isChecked())
+                .putString("startApp", etStartApp.getText().toString().trim())
                 .putBoolean("audio", swAudio.isChecked())
                 .putBoolean("screenOff", swScreenOff.isChecked())
                 .putInt("bitrateIdx", spBitrate.getSelectedItemPosition())

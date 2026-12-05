@@ -50,12 +50,21 @@
 
         <TextView android:id="@+id/tvUsb" style="@style/Lbl" android:text="USB: no device detected" />
         <Button android:id="@+id/btnUsb" style="@style/Btn" android:text="Connect USB OTG device"
-            android:nextFocusUp="@id/btnConnect" android:nextFocusDown="@id/swMatch" />
+            android:nextFocusUp="@id/btnConnect" android:nextFocusDown="@id/swVirtual" />
 
         <TextView style="@style/Lbl" android:text="STREAM SETTINGS" android:layout_marginTop="20dp" />
+        <Switch android:id="@+id/swVirtual" style="@style/Ctl"
+            android:text="Projector Mode: Virtual Secondary Display (1280x720)" android:checked="false"
+            android:nextFocusUp="@id/btnUsb" android:nextFocusDown="@id/etStartApp" />
+        <TextView style="@style/Lbl" android:text="LAUNCH APP ON VIRTUAL DISPLAY (optional package name, empty = desktop/launcher)" />
+        <EditText android:id="@+id/etStartApp" style="@style/Ctl"
+            android:hint="None (Desktop/Launcher)  or  e.g. com.android.settings"
+            android:inputType="textNoSuggestions" android:digits="abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._"
+            android:singleLine="true" android:imeOptions="actionDone"
+            android:nextFocusUp="@id/swVirtual" android:nextFocusDown="@id/swMatch" />
         <Switch android:id="@+id/swMatch" style="@style/Ctl"
-            android:text="Match Projector 16:9 (720x1280 Fullscreen)" android:checked="true"
-            android:nextFocusUp="@id/btnUsb" android:nextFocusDown="@id/swAudio" />
+            android:text="Match Projector 16:9 (720x1280 Fullscreen) - Mirror mode only" android:checked="true"
+            android:nextFocusUp="@id/etStartApp" android:nextFocusDown="@id/swAudio" />
         <Switch android:id="@+id/swAudio" style="@style/Ctl"
             android:text="Audio forwarding (raw PCM, adds a little latency)" android:checked="false"
             android:nextFocusUp="@id/swMatch" android:nextFocusDown="@id/etMaxSize" />
