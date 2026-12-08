@@ -37,7 +37,7 @@ public class MainActivity extends Activity {
 
     private EditText etIp, etPairPort, etPairCode, etConnPort, etMaxSize, etStartApp;
     private Switch swMatch, swAudio, swScreenOff, swVirtual;
-    private Spinner spBitrate, spFps;
+    private Spinner spBitrate, spFps, spCodec;
     private TextView tvStatus, tvUsb, tvLog;
     private SharedPreferences prefs;
     private UsbManager usb;
@@ -83,6 +83,7 @@ public class MainActivity extends Activity {
         swScreenOff = findViewById(R.id.swScreenOff);
         spBitrate = findViewById(R.id.spBitrate);
         spFps = findViewById(R.id.spFps);
+        spCodec = findViewById(R.id.spCodec);
         tvStatus = findViewById(R.id.tvStatus);
         tvUsb = findViewById(R.id.tvUsb);
         tvLog = findViewById(R.id.tvLog);
@@ -90,6 +91,7 @@ public class MainActivity extends Activity {
         setSpinner(spBitrate, new String[]{"2 Mbps (Wi-Fi default)", "4 Mbps", "6 Mbps",
                 "8 Mbps (recommended max for USB)"});
         setSpinner(spFps, new String[]{"60 fps (default)", "45 fps", "30 fps"});
+        setSpinner(spCodec, new String[]{"H.264 (default, safest)", "H.265 / HEVC (better quality per Mbps)"});
 
         etIp.setText(prefs.getString("ip", ""));
         etPairPort.setText(prefs.getString("pairPort", ""));
@@ -102,6 +104,7 @@ public class MainActivity extends Activity {
         swScreenOff.setChecked(prefs.getBoolean("screenOff", true));
         spBitrate.setSelection(prefs.getInt("bitrateIdx", 0));
         spFps.setSelection(prefs.getInt("fpsIdx", 0));
+        spCodec.setSelection(prefs.getInt("codecIdx", 0));
 
         mdns = new MdnsDiscovery(this, new MdnsDiscovery.Listener() {
             @Override public void onPairing(final String h, final int p) {
@@ -256,6 +259,13 @@ public class MainActivity extends Activity {
         c.maxSize = Math.max(240, num(etMaxSize) > 0 ? num(etMaxSize) : 1280);
         c.bitrateMbps = BITRATES[Math.max(0, spBitrate.getSelectedItemPosition())];
         c.maxFps = FPS[Math.max(0, spFps.getSelectedItemPosition())];
+        if (spCodec.getSelectedItemPosition() == 1) {
+            if (com.hy300.scrcpy.stream.Codecs.hasHardwareDecoder(com.hy300.scrcpy.stream.Codecs.HEVC)) {
+                c.codec = "h265";
+            } else {
+                log("This projector has no hardware H.265 decoder - using H.264 instead");
+            }
+        }
         Intent i = new Intent(this, StreamActivity.class);
         c.putInto(i);
         startActivity(i);
@@ -300,6 +310,7 @@ public class MainActivity extends Activity {
                 .putBoolean("screenOff", swScreenOff.isChecked())
                 .putInt("bitrateIdx", spBitrate.getSelectedItemPosition())
                 .putInt("fpsIdx", spFps.getSelectedItemPosition())
+                .putInt("codecIdx", spCodec.getSelectedItemPosition())
                 .apply();
     }
 

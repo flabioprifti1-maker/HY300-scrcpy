@@ -1,8 +1,6 @@
 package com.hy300.scrcpy.stream;
 
 import android.media.MediaCodec;
-import android.media.MediaCodecInfo;
-import android.media.MediaCodecList;
 import android.media.MediaFormat;
 import android.os.Build;
 import android.view.Surface;
@@ -39,6 +37,7 @@ final class VideoDecoder {
     }
 
     private final Surface surface;
+    private final String mime;
     private int width, height;
     private final SizeListener sizeListener;
     private volatile MediaCodec codec;
@@ -53,8 +52,9 @@ final class VideoDecoder {
     private int queuedSinceInit;
     private final ArrayList<Pkt> gop = new ArrayList<>();
 
-    VideoDecoder(Surface s, int w, int h, SizeListener l) {
+    VideoDecoder(Surface s, String mime, int w, int h, SizeListener l) {
         surface = s;
+        this.mime = mime;
         width = w;
         height = h;
         sizeListener = l;
@@ -68,16 +68,28 @@ final class VideoDecoder {
     private synchronized void onConfig(byte[] data, int size) throws IOException {
         byte[] copy = new byte[size];
         System.arraycopy(data, 0, copy, 0, size);
-        byte[][] csd = H264.splitConfig(copy, size);
-        if (csd[0] == null) {
-            // not splittable: hand the whole packet over as csd-0
+        byte[][] csd;
+        if (Codecs.HEVC.equals(mime)) {
+            // HEVC: VPS+SPS+PPS go together as csd-0
             csd = new byte[][]{copy, null};
-        } else {
-            int[] wh = H264.parseSize(csd[0]);
+            int[] wh = H265.parseSize(copy, size);
             if (wh != null) {
                 width = wh[0];
                 height = wh[1];
                 sizeListener.onSize(width, height);
+            }
+        } else {
+            csd = H264.splitConfig(copy, size);
+            if (csd[0] == null) {
+                // not splittable: hand the whole packet over as csd-0
+                csd = new byte[][]{copy, null};
+            } else {
+                int[] wh = H264.parseSize(csd[0]);
+                if (wh != null) {
+                    width = wh[0];
+                    height = wh[1];
+                    sizeListener.onSize(width, height);
+                }
             }
         }
         lastCsd = csd;
@@ -110,8 +122,8 @@ final class VideoDecoder {
     }
 
     private void openCodec(byte[][] csd, boolean hw) throws IOException {
-        String name = hw ? findAvcDecoder(true) : findAvcDecoder(false);
-        MediaFormat f = MediaFormat.createVideoFormat("video/avc", width, height);
+        String name = Codecs.findDecoder(mime, hw);
+        MediaFormat f = MediaFormat.createVideoFormat(mime, width, height);
         if (csd != null) {
             if (csd[0] != null) f.setByteBuffer("csd-0", ByteBuffer.wrap(csd[0]));
             if (csd[1] != null) f.setByteBuffer("csd-1", ByteBuffer.wrap(csd[1]));
@@ -122,7 +134,7 @@ final class VideoDecoder {
         if (name != null) {
             c = MediaCodec.createByCodecName(name);
         } else {
-            c = MediaCodec.createDecoderByType("video/avc");
+            c = MediaCodec.createDecoderByType(mime);
         }
         codec = c;
         try {
@@ -160,34 +172,7 @@ final class VideoDecoder {
     }
 
     String describe() {
-        return (usingHw ? "HW" : "SW") + " decoder, " + width + "x" + height + ", frames shown: " + framesOut;
-    }
-
-    /** hw=true: first non-Google AVC decoder (Allwinner OMX); hw=false: Google software decoder. */
-    private static String findAvcDecoder(boolean hw) {
-        try {
-            MediaCodecList list = new MediaCodecList(MediaCodecList.REGULAR_CODECS);
-            String google = null;
-            for (MediaCodecInfo info : list.getCodecInfos()) {
-                if (info.isEncoder()) continue;
-                boolean avc = false;
-                for (String type : info.getSupportedTypes()) {
-                    if ("video/avc".equalsIgnoreCase(type)) { avc = true; break; }
-                }
-                if (!avc) continue;
-                String n = info.getName();
-                String ln = n.toLowerCase();
-                boolean isGoogle = ln.startsWith("omx.google.") || ln.startsWith("c2.android.");
-                if (hw && !isGoogle) return n;
-                if (!hw && isGoogle) {
-                    if (ln.startsWith("c2.android.avc.decoder")) return n;
-                    if (google == null) google = n;
-                }
-            }
-            return hw ? null : google;
-        } catch (Throwable t) {
-            return null;
-        }
+        return (usingHw ? "HW" : "SW") + (Codecs.HEVC.equals(mime) ? " H.265" : " H.264") + " decoder, " + width + "x" + height + ", frames shown: " + framesOut;
     }
 
     private void drain() {

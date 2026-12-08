@@ -81,13 +81,15 @@
 
         <TextView style="@style/Lbl" android:text="MAX FPS" />
         <Spinner android:id="@+id/spFps" style="@style/Ctl" android:spinnerMode="dialog"
-            android:nextFocusUp="@id/spBitrate" android:nextFocusDown="@id/swScreenOff" />
+            android:nextFocusUp="@id/spBitrate" android:nextFocusDown="@id/spCodec" />
 
-        <TextView style="@style/Lbl" android:text="VIDEO CODEC: h264 (video_codec=h264)" />
+        <TextView style="@style/Lbl" android:text="VIDEO CODEC (H.265 needs a hardware HEVC decoder on the projector)" />
+        <Spinner android:id="@+id/spCodec" style="@style/Ctl" android:spinnerMode="dialog"
+            android:nextFocusUp="@id/spFps" android:nextFocusDown="@id/swScreenOff" />
 
         <Switch android:id="@+id/swScreenOff" style="@style/Ctl"
             android:text="Turn phone screen off while mirroring" android:checked="true"
-            android:nextFocusUp="@id/spFps" android:nextFocusDown="@id/btnStart" />
+            android:nextFocusUp="@id/spCodec" android:nextFocusDown="@id/btnStart" />
 
         <Button android:id="@+id/btnStart" style="@style/Btn" android:text="START MIRRORING"
             android:layout_marginTop="16dp"

@@ -166,7 +166,9 @@ public final class ScrcpySession {
                 }
             }
 
-            decoder = new VideoDecoder(surface, w, h, new VideoDecoder.SizeListener() {
+            int codecId = mb.getInt(64);
+            String mime = codecId == 0x68323635 ? Codecs.HEVC : Codecs.AVC; // "h265" / "h264"
+            decoder = new VideoDecoder(surface, mime, w, h, new VideoDecoder.SizeListener() {
                 @Override public void onSize(int nw, int nh) { ui.onVideoSize(nw, nh); }
                 @Override public void onFirstFrame() { firstFrame = true; ui.onFirstFrame(); }
                 @Override public void onInfo(String m) { ui.onStatus(m); }
@@ -281,7 +283,7 @@ public final class ScrcpySession {
                 .append(" control=").append(needControl)
                 .append(" audio=").append(cfg.audio);
         if (cfg.audio) a.append(" audio_codec=raw audio_dup=false");
-        a.append(" video_codec=h264")
+        a.append(" video_codec=").append(cfg.codec)
                 .append(" video_bit_rate=").append(cfg.bitrateMbps * 1_000_000)
                 .append(" max_size=").append(cfg.maxSize)
                 .append(" max_fps=").append(cfg.maxFps)
@@ -291,7 +293,12 @@ public final class ScrcpySession {
         if (cfg.virtualDisplay) {
             a.append(" new_display=").append(Config.VIRTUAL_DISPLAY);
             String pkg = cfg.startApp == null ? "" : cfg.startApp.trim();
-            if (!pkg.isEmpty() && pkg.matches("[A-Za-z0-9._]+")) a.append(" start_app=").append(pkg);
+            if (!pkg.isEmpty() && pkg.matches("[A-Za-z0-9._]+")) {
+                a.append(" start_app=").append(pkg);
+                // HyperOS puts its own launcher/desktop UI on the virtual display, which wraps the app in a
+                // floating phone-shaped window. With an app specified, render only the app.
+                a.append(" vd_system_decorations=false");
+            }
         }
         String cmd = "CLASSPATH=" + Config.REMOTE_JAR + " app_process / com.genymobile.scrcpy.Server "
                 + Config.SERVER_VERSION + " " + a;
