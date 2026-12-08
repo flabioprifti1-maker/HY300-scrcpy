@@ -7,4 +7,6 @@ public final class Config {
     public static final String ASSET_NAME = "scrcpy-server";
     public static final String REMOTE_JAR = "/data/local/tmp/scrcpy-server.jar";
     public static final String PROJECTOR_SIZE = "720x1280";
+    /** scrcpy v3.1 new_display argument: 1280x720 at 160 dpi. */
+    public static final String VIRTUAL_DISPLAY = "1280x720/160";
 }
